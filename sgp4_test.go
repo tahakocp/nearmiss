@@ -52,5 +52,3 @@ func TestSGP4MatchesVallado(t *testing.T) {
 		t.Fatalf("too far from python-sgp4: %.3g km / %.3g km/s", worstR, worstV)
 	}
 }
-
-func sq(x float64) float64 { return x * x }

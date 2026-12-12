@@ -20,6 +20,7 @@ type Object struct {
 	Epoch   time.Time
 	Perigee float64 // km above the WGS-72 equatorial radius, from mean elements
 	Apogee  float64
+	Period  float64 // s
 	sat     sgp4.Satellite
 }
 
@@ -116,7 +117,7 @@ func newObject(el sgp4.Elements, name string) (Object, bool) {
 	a := math.Cbrt(398600.8 / (n * n))
 	return Object{
 		CatNum: el.CatNum, Name: name, Epoch: el.Epoch,
-		Perigee: a*(1-el.Ecc) - earthR, Apogee: a*(1+el.Ecc) - earthR,
+		Perigee: a*(1-el.Ecc) - earthR, Apogee: a*(1+el.Ecc) - earthR, Period: 86400 / el.MeanMotion,
 		sat: s,
 	}, true
 }

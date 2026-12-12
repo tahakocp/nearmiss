@@ -2,7 +2,6 @@ package sgp4
 
 // Struct for holding satellite information during and before propagation
 type Satellite struct {
-
 	satnum int64
 
 	Error      int64

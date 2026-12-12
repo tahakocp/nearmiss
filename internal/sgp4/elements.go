@@ -72,8 +72,12 @@ func (s *Satellite) EpochJD() float64 { return s.jdsatepoch }
 
 // At returns TEME position (km) and velocity (km/s) tsince minutes after epoch.
 // ok is false when SGP4 reports an error (decay, eccentricity out of range).
-func (s *Satellite) At(tsince float64) (r, v Vector3, ok bool) {
-	r, v = sgp4(s, tsince)
+// The value receiver matters: sgp4 writes into the record (deep-space
+// integrator state among others), so each call works on its own copy. That
+// keeps At safe for concurrent use and makes resonant orbits restart from
+// epoch every time, as current Vallado code does.
+func (s Satellite) At(tsince float64) (r, v Vector3, ok bool) {
+	r, v = sgp4(&s, tsince)
 	return r, v, s.Error == 0
 }
 
