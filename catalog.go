@@ -21,7 +21,10 @@ type Object struct {
 	Perigee float64 // km above the WGS-72 equatorial radius, from mean elements
 	Apogee  float64
 	Period  float64 // s
-	sat     sgp4.Satellite
+	// elemID is shared by objects published with the very same element set,
+	// e.g. modules of a docked stack; such pairs are never screened.
+	elemID string
+	sat    sgp4.Satellite
 }
 
 const earthR = 6378.135
@@ -118,6 +121,7 @@ func newObject(el sgp4.Elements, name string) (Object, bool) {
 	return Object{
 		CatNum: el.CatNum, Name: name, Epoch: el.Epoch,
 		Perigee: a*(1-el.Ecc) - earthR, Apogee: a*(1+el.Ecc) - earthR, Period: 86400 / el.MeanMotion,
-		sat: s,
+		sat:    s,
+		elemID: fmt.Sprint(el.Epoch.UnixNano(), el.MeanMotion, el.Ecc, el.Incl, el.RAAN, el.ArgPerigee, el.MeanAnomaly),
 	}, true
 }

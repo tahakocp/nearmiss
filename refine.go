@@ -1,7 +1,6 @@
 package nearmiss
 
 import (
-	"cmp"
 	"math"
 	"slices"
 	"sync"
@@ -68,40 +67,31 @@ func refine(objs []Object, opt Options, cs []cand) ([]Event, int) {
 }
 
 func refineRun(objs []Object, opt Options, run []cand) ([]Event, int) {
-	var mins []cand
-	for q := range run {
-		if q > 0 && run[q-1].d < run[q].d {
-			continue
-		}
-		if q+1 < len(run) && run[q+1].d <= run[q].d {
-			continue
-		}
-		mins = append(mins, run[q])
-	}
-	if len(mins) > 1 {
-		i, j := run[0].i, run[0].j
-		gap := int32(math.Min(objs[i].Period, objs[j].Period) / 2 / opt.Step)
-		slices.SortStableFunc(mins, func(a, b cand) int { return cmp.Compare(a.d, b.d) })
-		kept := mins[:0:0]
-	outer:
-		for _, m := range mins {
-			for _, k := range kept {
-				if m.k-k.k < gap && k.k-m.k < gap {
-					continue outer
-				}
-			}
-			kept = append(kept, m)
-		}
-		mins = kept
-	}
+	i, j := int(run[0].i), int(run[0].j)
+	// A minimum must be the lowest sample within an eighth of an orbit either side,
+	// so a co-orbital pair (a long run with a nearly flat range) gives about
+	// one or two events per orbit, not one per wiggle of interpolation noise.
+	w := int(math.Min(objs[i].Period, objs[j].Period) / 8 / opt.Step)
 	var out []Event
-	for _, m := range mins {
-		e, ok := polish(objs, opt, int(m.i), int(m.j), float64(m.k)*opt.Step)
-		if ok && e.Range <= opt.Threshold {
+	n := 0
+	for q := range run {
+		lo, hi := max(0, q-w), min(len(run), q+w+1)
+		isMin := true
+		for p := lo; p < hi && isMin; p++ {
+			if run[p].d < run[q].d || (run[p].d == run[q].d && p < q) {
+				isMin = false
+			}
+		}
+		if !isMin {
+			continue
+		}
+		n++
+		e, ok := polish(objs, opt, i, j, float64(run[q].k)*opt.Step, float64(w)*opt.Step)
+		if ok && e.Range <= opt.Threshold && inSpan(opt, e.TCA) {
 			out = append(out, e)
 		}
 	}
-	return appendDistinct(nil, out), len(mins)
+	return appendDistinct(nil, out), n
 }
 
 // appendDistinct drops a minimum that lands within a minute of one already
@@ -123,7 +113,21 @@ next:
 	return ev
 }
 
-func polish(objs []Object, opt Options, i, j int, sec float64) (Event, bool) {
+// polish runs a golden-section search on the SGP4 range around sec, starting
+// at +-1 step and widening (up to +-maxHalf s) while the answer sits on the
+// edge of the bracket, which happens for slow, nearly parallel pairs.
+func polish(objs []Object, opt Options, i, j int, sec, maxHalf float64) (Event, bool) {
+	half := opt.Step
+	for {
+		e, s, ok := golden(objs, opt, i, j, sec-half, sec+half)
+		if !ok || half >= maxHalf || math.Abs(s-sec) < 0.9*half {
+			return e, ok
+		}
+		half = math.Min(4*half, maxHalf)
+	}
+}
+
+func golden(objs []Object, opt Options, i, j int, a, b float64) (Event, float64, bool) {
 	rng := func(s float64) (float64, bool) {
 		t := opt.Start.Add(time.Duration(s * float64(time.Second)))
 		a, _, ok1 := objs[i].State(t)
@@ -131,12 +135,11 @@ func polish(objs []Object, opt Options, i, j int, sec float64) (Event, bool) {
 		return dist(a, b), ok1 && ok2
 	}
 	const g = 0.6180339887498949
-	a, b := sec-opt.Step, sec+opt.Step
 	c, d := b-g*(b-a), a+g*(b-a)
 	fc, ok1 := rng(c)
 	fd, ok2 := rng(d)
 	if !ok1 || !ok2 {
-		return Event{}, false
+		return Event{}, 0, false
 	}
 	for b-a > 1e-4 { // 0.1 ms: ~1.5 m of relative motion at 15 km/s
 		if fc < fd {
@@ -153,5 +156,11 @@ func polish(objs []Object, opt Options, i, j int, sec float64) (Event, bool) {
 	t := opt.Start.Add(time.Duration(s * float64(time.Second)))
 	ra, va, _ := objs[i].State(t)
 	rb, vb, _ := objs[j].State(t)
-	return Event{A: i, B: j, TCA: t, Range: dist(ra, rb), Speed: dist(va, vb)}, true
+	return Event{A: i, B: j, TCA: t, Range: dist(ra, rb), Speed: dist(va, vb)}, s, true
+}
+
+// inSpan drops minima the polish found just outside the requested span; the
+// range is still falling there, so the real minimum belongs to a neighbouring run.
+func inSpan(opt Options, t time.Time) bool {
+	return !t.Before(opt.Start) && !t.After(opt.Start.Add(opt.Span))
 }

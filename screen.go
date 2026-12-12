@@ -40,8 +40,8 @@ type Stats struct {
 
 type cand struct {
 	i, j int32
-	k    int32 // global step index
-	d    float32
+	k    int32   // global step index
+	d    float32 // interpolated range at the step
 }
 
 const (
@@ -155,7 +155,7 @@ func (s *scratch) chunk(objs []Object, opt Options, c, nKnots, subs int) (out []
 		for sub := 0; sub < subs; sub++ {
 			u := float64(sub) / float64(subs)
 			s.interp(len(objs), k-k0, u, h)
-			out = s.grid(out, opt, int32(k*subs+sub))
+			out = s.grid(objs, out, opt, int32(k*subs+sub))
 			checks += int64(len(objs))
 		}
 	}
@@ -182,7 +182,7 @@ func (s *scratch) interp(n, kk int, u, h float64) {
 	}
 }
 
-func (s *scratch) grid(out []cand, opt Options, step int32) []cand {
+func (s *scratch) grid(objs []Object, out []cand, opt Options, step int32) []cand {
 	vmax := 0.0
 	for i := range s.pos {
 		if s.ok[i] {
@@ -238,8 +238,8 @@ func (s *scratch) grid(out []cand, opt Options, step int32) []cand {
 						t = math.Max(-half, math.Min(half, -dot(dr, dv)/vv))
 					}
 					d := math.Sqrt(sq(dr[0]+dv[0]*t) + sq(dr[1]+dv[1]*t) + sq(dr[2]+dv[2]*t))
-					if d < opt.Threshold+extra {
-						out = append(out, cand{int32(i), int32(j), step, float32(d)})
+					if d < opt.Threshold+extra && objs[i].elemID != objs[j].elemID {
+						out = append(out, cand{int32(i), int32(j), step, float32(norm(dr))})
 					}
 				}
 			}
