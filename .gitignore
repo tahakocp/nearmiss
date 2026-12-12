@@ -1,7 +1,6 @@
 /nearmiss
 /dist/
 *.wasm
-!web/nearmiss.wasm
+web/wasm_exec.js
 /data/
-*.local.*
 .env

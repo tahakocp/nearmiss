@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nearmiss: satellite close approaches, screened in your browser</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0; background: #0d1117; color: #d7dde4; }
+  main { max-width: 1040px; margin: 0 auto; padding: 18px; }
+  h1 { font-size: 22px; margin: 4px 0; }
+  p.sub { color: #8b96a3; margin: 0 0 14px; }
+  form { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; background: #161b22; padding: 12px; border-radius: 8px; }
+  label[hidden] { display: none; }
+  label { display: flex; flex-direction: column; font-size: 13px; color: #8b96a3; }
+  select, input, button { font: inherit; background: #0d1117; color: #d7dde4; border: 1px solid #30363d; border-radius: 6px; padding: 5px 8px; }
+  button { background: #1f6feb; border-color: #1f6feb; color: white; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { margin: 12px 0; min-height: 22px; color: #a5d6ff; }
+  canvas { width: 100%; height: 340px; background: #0b0f14; border: 1px solid #21262d; border-radius: 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin-top: 12px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid #21262d; }
+  th { color: #8b96a3; font-weight: 500; }
+  td.n { text-align: right; }
+  a { color: #58a6ff; }
+  footer { color: #6e7681; font-size: 13px; margin-top: 18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>nearmiss</h1>
+  <p class="sub">All-vs-all conjunction screening of public GP element sets (SGP4), compiled from Go to WebAssembly. Nothing leaves your browser except the element download from CelesTrak.</p>
+  <form id="f">
+    <label>Objects
+      <select id="group">
+        <option value="stations">Space stations and visitors (~90)</option>
+        <option value="visual">100 brightest (~160)</option>
+        <option value="oneweb">OneWeb (~650)</option>
+        <option value="starlink" selected>Starlink (~10,000)</option>
+        <option value="active">All active satellites (~17,000)</option>
+        <option value="file">A GP/OMM CSV file...</option>
+      </select>
+    </label>
+    <label id="fileLabel" hidden>CSV <input type="file" id="file" accept=".csv"></label>
+    <label>Span
+      <select id="hours"><option>1</option><option selected>6</option><option>24</option><option>72</option><option>168</option></select>
+    </label>
+    <label>Closer than (km)
+      <select id="km"><option>1</option><option selected>5</option><option>10</option><option>25</option></select>
+    </label>
+    <button id="go">Screen</button>
+  </form>
+  <div id="status">Starting from the current time, UTC. Starlink for 6 hours takes about 15 s on a laptop, one thread.</div>
+  <canvas id="plot" width="2000" height="680"></canvas>
+  <table id="tab"></table>
+  <footer>
+    SGP4 predictions from public elements carry kilometres of error after a day or two, and operators such as SpaceX screen with their own, more precise ephemerides.
+    Use this to explore, not to decide on manoeuvres. Source and method: <a href="https://github.com/tahakocp/nearmiss">github.com/tahakocp/nearmiss</a>.
+  </footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const worker = new Worker("worker.js");
+let started = 0;
+
+$("group").onchange = () => { $("fileLabel").hidden = $("group").value !== "file"; };
+
+$("f").onsubmit = async (e) => {
+  e.preventDefault();
+  $("go").disabled = true;
+  try {
+    let csv;
+    const g = $("group").value;
+    if (g === "file") {
+      const f = $("file").files[0];
+      if (!f) throw new Error("choose a CSV file first");
+      csv = await f.text();
+    } else {
+      $("status").textContent = "Downloading " + g + " elements from CelesTrak...";
+      const r = await fetch("https://celestrak.org/NORAD/elements/gp.php?GROUP=" + g + "&FORMAT=csv");
+      csv = await r.text();
+      if (!r.ok || !csv.startsWith("OBJECT_NAME")) throw new Error("CelesTrak said: " + csv.slice(0, 120));
+    }
+    const start = new Date(); start.setUTCMilliseconds(0);
+    started = performance.now();
+    worker.postMessage({ csv, start: start.toISOString().replace(".000Z", "Z"), hours: +$("hours").value, km: +$("km").value });
+    $("status").textContent = "Screening...";
+  } catch (err) {
+    $("status").textContent = String(err);
+    $("go").disabled = false;
+  }
+};
+
+worker.onmessage = (e) => {
+  if (e.data.progress !== undefined) {
+    $("status").textContent = "Screening... " + Math.round(e.data.progress * 100) + "%";
+    return;
+  }
+  $("go").disabled = false;
+  const r = e.data.result;
+  if (r.error) { $("status").textContent = r.error; return; }
+  const secs = ((performance.now() - started) / 1000).toFixed(1);
+  $("status").textContent = `${r.objects.toLocaleString()} objects, ${r.events.length.toLocaleString()} approaches under ${$("km").value} km in the next ${$("hours").value} h. Screened in ${secs} s (${r.sgp4.toLocaleString()} SGP4 calls).`;
+  plot(r.events);
+  table(r.events);
+};
+
+function plot(ev) {
+  const c = $("plot"), x = c.getContext("2d"), W = c.width, H = c.height, P = 60;
+  x.clearRect(0, 0, W, H);
+  x.font = "22px system-ui"; x.fillStyle = "#8b96a3";
+  if (!ev.length) { x.fillText("No approaches in this window.", P, H / 2); return; }
+  const t = ev.map((e) => Date.parse(e.TCA.replace(" ", "T") + "Z"));
+  const t0 = Math.min(...t), t1 = Math.max(...t) + 1;
+  const alt = ev.map((e) => e.AltKm), amax = Math.min(Math.max(...alt), 2000), amin = Math.max(Math.min(...alt) - 20, 0);
+  x.strokeStyle = "#21262d";
+  for (let i = 0; i <= 4; i++) {
+    const y = P + (H - 2 * P) * i / 4;
+    x.beginPath(); x.moveTo(P, y); x.lineTo(W - P / 2, y); x.stroke();
+    x.fillText(Math.round(amax - (amax - amin) * i / 4) + " km", 4, y + 7);
+  }
+  x.fillText("time of closest approach →", W / 2 - 120, H - 14);
+  ev.forEach((e, i) => {
+    if (e.AltKm > amax) return;
+    const px = P + (W - 1.5 * P) * (t[i] - t0) / (t1 - t0);
+    const py = P + (H - 2 * P) * (amax - e.AltKm) / (amax - amin);
+    const s = Math.min(e.Kms / 15, 1);
+    x.fillStyle = `hsla(${200 - 200 * s}, 90%, 60%, 0.75)`;
+    x.beginPath(); x.arc(px, py, 3 + 9 * (1 - e.Km / +$("km").value), 0, 7); x.fill();
+  });
+  x.fillStyle = "#8b96a3";
+  x.fillText("bigger = closer, red = faster (head-on ~15 km/s), blue = slow", W - 720, 34);
+}
+
+function table(ev) {
+  const rows = ev.slice(0, 200).map((e) =>
+    `<tr><td>${e.TCA}</td><td>${esc(e.NameA)} (${e.A})</td><td>${esc(e.NameB)} (${e.B})</td><td class="n">${e.Km.toFixed(3)}</td><td class="n">${e.Kms.toFixed(2)}</td><td class="n">${Math.round(e.AltKm)}</td></tr>`);
+  $("tab").innerHTML = "<tr><th>TCA (UTC)</th><th>Object 1</th><th>Object 2</th><th>Range km</th><th>km/s</th><th>Alt km</th></tr>" + rows.join("");
+}
+// #starlink-24 style links pre-fill the form and run it
+const m = location.hash.match(/^#(\w+)-(\d+)$/);
+if (m && $("group").querySelector(`option[value="${m[1]}"]`)) {
+  $("group").value = m[1];
+  if ($("hours").querySelector(`option[value="${m[2]}"]`) || [...$("hours").options].some((o) => o.text === m[2])) $("hours").value = m[2];
+  $("f").requestSubmit();
+}
+function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+</script>
+</body>
+</html>
