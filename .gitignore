@@ -1,0 +1,7 @@
+/nearmiss
+/dist/
+*.wasm
+!web/nearmiss.wasm
+/data/
+*.local.*
+.env
