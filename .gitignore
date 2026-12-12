@@ -4,3 +4,5 @@
 web/wasm_exec.js
 /data/
 .env
+*.test
+*.out
